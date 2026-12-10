@@ -1,10 +1,5 @@
-import os
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["OPENBLAS_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
-os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
-
 import json
+import os
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -17,7 +12,6 @@ from scipy.stats import wilcoxon
 from ucimlrepo import fetch_ucirepo
 from sklearn.model_selection import StratifiedGroupKFold, cross_validate, cross_val_predict
 from sklearn.linear_model import LogisticRegression
-from sklearn.neural_network import MLPClassifier
 from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier, VotingClassifier
 from sklearn.metrics import (
     roc_auc_score,
@@ -33,7 +27,7 @@ from sklearn.calibration import calibration_curve
 from xgboost import XGBClassifier
 import shap
 
-from src.pipeline import make_pipe
+from src.pipeline import PyTorchMLPClassifier, make_pipe
 
 SEED = 42
 np.random.seed(SEED)
@@ -48,6 +42,7 @@ X_raw = dataset.data.features.copy()
 y_raw = dataset.data.targets.iloc[:, 0].copy()
 ids = dataset.data.ids.copy()
 
+# Replace '?' with NaN for accurate missingness audit
 X_raw = X_raw.replace("?", np.nan)
 missing_pct = (X_raw.isna().mean() * 100).sort_values(ascending=False)
 
@@ -55,6 +50,7 @@ print(f"Raw dataset shape: {X_raw.shape} | Unique patients: {ids['patient_nbr'].
 print("\nTop 5 columns by missingness (%):")
 print(missing_pct.head(5).round(2).to_string())
 
+# Domain cleaning: drop expired/hospice discharges (cannot be readmitted)
 expired_codes = {11, 13, 14, 19, 20, 21}
 valid_mask = ~X_raw["discharge_disposition_id"].isin(expired_codes)
 X = X_raw.loc[valid_mask].reset_index(drop=True)
@@ -74,22 +70,24 @@ X_train, X_test = X.iloc[train_idx].reset_index(drop=True), X.iloc[test_idx].res
 y_train, y_test = y.iloc[train_idx].reset_index(drop=True), y.iloc[test_idx].reset_index(drop=True)
 g_train, g_test = groups.iloc[train_idx].reset_index(drop=True), groups.iloc[test_idx].reset_index(drop=True)
 
-print(f"Train: {len(X_train)} rows | Holdout Test: {len(X_test)} rows | Patient overlap: {len(set(g_train) & set(g_test))}")
+overlap = len(set(g_train).intersection(set(g_test)))
+print(f"Train: {len(X_train)} rows | Holdout Test: {len(X_test)} rows | Patient overlap: {overlap}")
 
 # ==========================================
-# 3. 5-Fold Patient-Grouped Stratified CV
+# 3. 10-Fold Patient-Grouped Stratified CV
 # ==========================================
-sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
+sgkf = StratifiedGroupKFold(n_splits=10, shuffle=True, random_state=SEED)
+scale_pos = float((len(y_train) - y_train.sum()) / y_train.sum())
 
 models = {
-    "Logistic Regression": LogisticRegression(max_iter=300, class_weight="balanced", random_state=SEED),
-    "Random Forest": RandomForestClassifier(n_estimators=80, max_depth=10, class_weight="balanced", n_jobs=1, random_state=SEED),
-    "HistGradientBoosting": HistGradientBoostingClassifier(max_iter=150, max_depth=6, learning_rate=0.06, random_state=SEED),
+    "Logistic Regression": LogisticRegression(max_iter=500, class_weight="balanced", random_state=SEED),
+    "Random Forest": RandomForestClassifier(n_estimators=150, max_depth=12, class_weight="balanced", n_jobs=-1, random_state=SEED),
+    "HistGradientBoosting": HistGradientBoostingClassifier(max_iter=200, max_depth=6, learning_rate=0.05, random_state=SEED),
     "XGBoost": XGBClassifier(
-        n_estimators=180, max_depth=5, learning_rate=0.06, subsample=0.8, colsample_bytree=0.8,
-        tree_method="hist", eval_metric="logloss", random_state=SEED, n_jobs=1
+        n_estimators=250, max_depth=5, learning_rate=0.05, subsample=0.8, colsample_bytree=0.8,
+        tree_method="hist", eval_metric="logloss", random_state=SEED, n_jobs=-1
     ),
-    "Neural Net (MLP)": MLPClassifier(hidden_layer_sizes=(64, 32), alpha=1e-3, max_iter=20, early_stopping=True, random_state=SEED),
+    "PyTorch MLP": PyTorchMLPClassifier(hidden_dim=64, lr=1e-3, epochs=12, batch_size=512, random_state=SEED),
 }
 models["Soft Voting Ensemble"] = VotingClassifier(
     estimators=[("hgb", models["HistGradientBoosting"]), ("xgb", models["XGBoost"]), ("lr", models["Logistic Regression"])],
@@ -98,13 +96,13 @@ models["Soft Voting Ensemble"] = VotingClassifier(
 
 scoring = {"roc_auc": "roc_auc", "pr_auc": "average_precision", "brier": "neg_brier_score"}
 
-print("\n=== 5-Fold StratifiedGroupKFold CV (Grouped by patient_nbr) ===")
+print("\n=== 10-Fold StratifiedGroupKFold CV (Grouped by patient_nbr) ===")
 cv_results = {}
 rows = []
 for name, clf in models.items():
-    print(f"  Running {name}...", flush=True)
     pipe = make_pipe(clf, X_train)
-    res = cross_validate(pipe, X_train, y_train, groups=g_train, cv=sgkf, scoring=scoring, n_jobs=1)
+    n_jobs = 1 if name in ("PyTorch MLP", "Random Forest", "XGBoost") else -1
+    res = cross_validate(pipe, X_train, y_train, groups=g_train, cv=sgkf, scoring=scoring, n_jobs=n_jobs)
     cv_results[name] = res
     rows.append({
         "Model": name,
@@ -112,10 +110,10 @@ for name, clf in models.items():
         "PR-AUC": f"{res['test_pr_auc'].mean():.4f} ± {res['test_pr_auc'].std():.4f}",
         "Brier": f"{-res['test_brier'].mean():.4f}",
     })
-print("\n" + pd.DataFrame(rows).to_string(index=False))
+print(pd.DataFrame(rows).to_string(index=False))
 
 # ==========================================
-# 4. Paired Wilcoxon Test vs Logistic Regression
+# 4. Paired Wilcoxon Test vs Logistic Regression (10 Folds)
 # ==========================================
 print("\n=== Paired Wilcoxon Signed-Rank Test vs Logistic Regression (ROC-AUC) ===")
 base_auc = cv_results["Logistic Regression"]["test_roc_auc"]
@@ -124,14 +122,14 @@ for name in models:
         continue
     diff = cv_results[name]["test_roc_auc"] - base_auc
     p_val = wilcoxon(cv_results[name]["test_roc_auc"], base_auc).pvalue
-    print(f"  {name:<22} | Mean diff: {diff.mean():+.4f} | p-value: {p_val:.4f}")
+    sig = "Significant (p < 0.05)" if p_val < 0.05 else "Not significant"
+    print(f"  {name:<22} | Mean diff: {diff.mean():+.4f} | p-value: {p_val:.4f} ({sig})")
 
 # ==========================================
 # 5. Fit Best Model (XGBoost) & Clinical Thresholding on OOF
 # ==========================================
-print("\nFitting final XGBoost pipeline & computing OOF threshold...", flush=True)
 best_pipe = make_pipe(models["XGBoost"], X_train)
-oof_probs = cross_val_predict(best_pipe, X_train, y_train, groups=g_train, cv=sgkf, method="predict_proba")[:, 1]
+oof_probs = cross_val_predict(best_pipe, X_train, y_train, groups=g_train, cv=StratifiedGroupKFold(n_splits=5), method="predict_proba")[:, 1]
 
 precisions, recalls, thresholds = precision_recall_curve(y_train, oof_probs)
 f1_scores = 2 * precisions[:-1] * recalls[:-1] / (precisions[:-1] + recalls[:-1] + 1e-8)
@@ -159,9 +157,9 @@ plt.title("Calibration Curve (Holdout Test Set)"); plt.legend(); plt.tight_layou
 plt.savefig("outputs/calibration_curve.png", dpi=150); plt.close()
 
 # ==========================================
-# 6. TreeSHAP Interpretability (1,500-Row Holdout Sample)
+# 6. TreeSHAP Interpretability (2,000-Row Holdout Sample)
 # ==========================================
-X_test_sample = X_test.sample(n=min(1500, len(X_test)), random_state=SEED)
+X_test_sample = X_test.sample(n=min(2000, len(X_test)), random_state=SEED)
 X_test_tr = best_pipe[:-1].transform(X_test_sample)
 feat_names = best_pipe.named_steps["prep"].get_feature_names_out()
 shap_vals = shap.TreeExplainer(best_pipe.named_steps["clf"]).shap_values(X_test_tr)

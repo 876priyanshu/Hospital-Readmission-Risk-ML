@@ -1,9 +1,14 @@
+import os
+
+
 import json
 import joblib
 import pandas as pd
 from fastapi import FastAPI
 from pydantic import BaseModel
-
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 app = FastAPI(title="Hospital 30-Day Readmission Risk API")
 
 model = joblib.load("artifacts/best_model.joblib")
