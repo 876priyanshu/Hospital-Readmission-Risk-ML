@@ -1,161 +1,24 @@
-# Breast Cancer Diagnosis Classification: A PRML Case Study
+# Hospital 30-Day Readmission Risk Prediction
 
-## Abstract
+End-to-end, leak-free machine learning pipeline and FastAPI scoring service predicting 30-day hospital readmission risk across **101,766 encounters** (UCI Diabetes 130-US Hospitals dataset).
 
-This project presents a full supervised machine learning workflow for binary breast cancer diagnosis using the Wisconsin Diagnostic dataset. The study compares multiple classical classifiers, applies feature selection and dimensionality analysis, performs model tuning with cross-validation, and evaluates clinical relevance through recall, ROC-AUC, and confusion matrices. The implementation is provided as a single reproducible notebook for transparent experimentation.
+## Key Engineering & Data Science Decisions
+- **Data Quality & Cohort Filtering:** Audited missingness across 47 clinical/administrative features (`weight` 96.86% missing, `max_glu_serum` 94.75% missing), grouped 700+ raw ICD-9 diagnosis codes into 9 clinical categories, and excluded expired/hospice discharges (`99,343` valid encounters across `69,990` unique patients; `11.39%` positive class).
+- **Zero Patient-Level Leakage:** Enforced `StratifiedGroupKFold` grouped by `patient_nbr` (`0` patient overlap between train `79,473` and holdout `19,870`), with all imputation, scaling, and encoding fitted strictly inside training folds.
+- **Imbalance-Aware Thresholding & Calibration:** At the default `0.50` threshold, severe class imbalance (`11.39%`) yielded `1.33%` recall (`F1 = 0.0258`). Optimizing the decision threshold (`0.148`) on out-of-fold predictions raised holdout recall to `39.24%` (`F1 = 0.2710`, `PR-AUC = 0.2140` vs `0.1139` baseline) while maintaining strong probability calibration (`Brier = 0.0968`).
 
-## 1. Problem Statement
+## 5-Fold Patient-Grouped Cross-Validation Results (`n = 79,473`)
+| Model | ROC-AUC (Mean ± SD) | PR-AUC (Mean ± SD) | Brier Score |
+| :--- | :---: | :---: | :---: |
+| **XGBoost (`hist`)** | **0.6723 ± 0.0077** | **0.2300 ± 0.0079** | **0.0960** |
+| HistGradientBoosting | 0.6686 ± 0.0086 | 0.2258 ± 0.0079 | 0.0962 |
+| Soft Voting Ensemble | 0.6669 ± 0.0080 | 0.2253 ± 0.0088 | 0.1106 |
+| Random Forest | 0.6574 ± 0.0067 | 0.2077 ± 0.0079 | 0.2221 |
+| Neural Net (MLP) | 0.6535 ± 0.0064 | 0.2127 ± 0.0090 | 0.0972 |
+| Logistic Regression | 0.6512 ± 0.0076 | 0.2075 ± 0.0080 | 0.2289 |
 
-Early and accurate detection of malignant tumors is a high-impact healthcare problem. From a machine learning perspective, this is a binary classification task where the model must distinguish malignant and benign cases from numeric tumor characteristics.
+*(Paired Wilcoxon signed-rank test vs Logistic Regression across 5 patient-grouped folds: +0.0211 ROC-AUC gain, $p = 0.0625$, minimum achievable two-sided p-value for $n = 5$.)*
 
-Primary objectives:
-
-- maximize predictive reliability on unseen data
-- reduce missed malignant diagnoses (false negatives)
-- maintain interpretability suitable for a medical-analysis setting
- 
-## 2. Dataset Description
-
-The analysis is performed on the Breast Cancer Wisconsin (Diagnostic) dataset.
-
-- Data file used: `breast+cancer+wisconsin+diagnostic/wdbc.data`
-- Target variable: `Diagnosis`
-- Label encoding used in notebook:
-  - `M -> 1` (Malignant)
-  - `B -> 0` (Benign)
-
-Feature groups correspond to computed characteristics of cell nuclei (for example radius, texture, smoothness, compactness, concavity, symmetry, and related derivatives).
-
-## 3. Methodology
-
-### 3.1 Data Preparation
-
-- assign explicit column names to raw dataset
-- split features (`X`) and labels (`y`)
-- convert diagnosis labels into binary numeric format
-
-### 3.2 Exploratory Data Analysis
-
-The notebook includes structured EDA to understand class behavior and feature interactions:
-
-- class-distribution visualization
-- boxplots and histograms across key features
-- full correlation analysis (including masked triangular heatmap)
-- pairplot and violin plots for selected high-signal features
-
-### 3.3 Preprocessing and Leakage Control
-
-To support robust evaluation, the workflow includes:
-
-- removal of perfectly/redundantly correlated variables
-- IQR-based outlier capping
-- stratified train/test split
-- standardization fit on training data and applied to test data
-
-This ordering is designed to prevent optimistic leakage into evaluation metrics.
-
-### 3.4 Feature Selection and Dimensionality Analysis
-
-- ANOVA F-test via `SelectKBest` with `k = 20`
-- ranked F-score analysis and visualization
-- PCA projection (2D) for structure visualization
-- cumulative explained variance analysis across components
-
-### 3.5 Model Development and Selection
-
-Baseline models evaluated with 5-fold cross-validation on training data:
-
-- Logistic Regression
-- K-Nearest Neighbors
-- Support Vector Machine
-- Decision Tree
-- Random Forest
-- Gradient Boosting
-- AdaBoost
-- Gaussian Naive Bayes
-
-Hyperparameter tuning is performed using `GridSearchCV` for:
-
-- AdaBoost
-- SVM
-- Logistic Regression
-
-## 4. Evaluation Protocol
-
-Final model quality is assessed on the held-out test set using:
-
-- accuracy
-- recall for malignant class
-- classification report
-- ROC curve and AUC
-- confusion matrix
-
-The workflow emphasizes recall and discrimination quality because clinical tasks are sensitive to malignant-case misses.
-
-## 5. Explainability Component
-
-To improve interpretability, a Random Forest model is trained on selected top features and feature importance is visualized. This provides a direct view of which tumor characteristics contribute most strongly to malignant predictions.
-
-## 6. Reproducibility
-
-Repository contents:
-
-```text
-.
-├── prml_project.ipynb
-└── README.md
-```
-
-### 6.1 Package Requirements
-
-Recommended Python version:
-
-- Python 3.10+
-
-Required libraries (tested baseline versions):
-
-- numpy>=1.24
-- pandas>=2.0
-- seaborn>=0.12
-- matplotlib>=3.7
-- scikit-learn>=1.3
-- ucimlrepo>=0.0.7
-- jupyter>=1.0
-
-Install all dependencies:
-
-```bash
-pip install "numpy>=1.24" "pandas>=2.0" "seaborn>=0.12" "matplotlib>=3.7" "scikit-learn>=1.3" "ucimlrepo>=0.0.7" "jupyter>=1.0"
-```
-
-### 6.2 Run Instructions
-
-1. Clone or download this repository.
-2. Create and activate a Python virtual environment.
-3. Install the required packages using the command above.
-4. Ensure the dataset file exists at `breast+cancer+wisconsin+diagnostic/wdbc.data`.
-5. Start Jupyter:
-
-  ```bash
-  jupyter notebook
-  ```
-
-6. Open `prml_project.ipynb` in the browser.
-7. Run notebook cells from top to bottom to reproduce results.
-
-## 7. Limitations and Scope
-
-- The project is a methodological PRML study and not a clinical deployment system.
-- Results depend on a single dataset and split strategy.
-- Variable naming in a few notebook cells reflects iterative experimentation and may be standardized further.
-
-## 8. Future Work
-
-- add a consolidated metrics comparison table for tuned models
-- package preprocessing and estimator into one sklearn pipeline object
-- perform probability calibration analysis
-- save and version the final selected model for reproducible inference
-
-## 9. Conclusion
-
-This project demonstrates a complete and careful machine learning pipeline for medical binary classification, combining statistical feature analysis, model benchmarking, hyperparameter tuning, and interpretable evaluation. The notebook is structured to balance predictive performance with transparent, report-ready analysis.
+## Limitations
+- Observational EHR records from 1999–2008 across 130 US hospitals; discharge protocols and coding practices differ from modern clinical workflows.
+- High missingness in outpatient lab panels (`A1Cresult` 83.28%) limits glycemic control granularity; built for research and risk-stratification demonstration rather than clinical deployment.
